@@ -69,7 +69,7 @@ apply_unified_patches() {
     done
     apply_patch a8xx/0002-scope-pipeline-and-mesh-to-a8xx.patch
     apply_patch a7xx/0001-oneui-ubwc-hint.patch
-    apply_patch a6xx/0001-narrow-d32s8-late-z-workaround.patch
+    apply_patch a6xx/0001-tu-a6xx-disable-d32s8-lrz-fast-clear.patch
     apply_patch a6xx/0002-kgsl-context-recovery.patch
     apply_patch common/tu-vauzi-mutable-ubwc.patch
     python3 -B "$REPO_ROOT/patches/a8xx/restore_gen8_profiles.py"

@@ -1,0 +1,61 @@
+Subject: [PATCH] tu/a6xx: Disable LRZ fast clear for D32S8 instead of forcing late Z
+
+Experimental alternative to the D32S8 EARLY_Z_LATE_Z workaround.
+Keep normal LRZ operation and its metadata allocation, but use the
+existing non-fast-clear path for D32S8 images on A6XX. Apply the
+same restriction to inherited render pass state and standalone clears.
+
+---
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -8355,9 +8355,4 @@ tu6_build_depth_plane_z_mode(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+       zmode = A6XX_LATE_Z;
+    }
+ 
+-   /* A630/A650 hangs with this combination of states. */
+-   if (CHIP == A6XX && zmode == A6XX_EARLY_Z_LATE_Z && depth_format == VK_FORMAT_D32_SFLOAT_S8_UINT &&
+-       fs_kill_fragments)
+-      zmode = A6XX_LATE_Z;
+-
+    if ((stencil_test_enable && depth_format == VK_FORMAT_S8_UINT) ||
+diff --git a/src/freedreno/vulkan/tu_lrz.cc b/src/freedreno/vulkan/tu_lrz.cc
+--- a/src/freedreno/vulkan/tu_lrz.cc
++++ b/src/freedreno/vulkan/tu_lrz.cc
+@@ -288,8 +288,10 @@
+    /* Be optimistic and unconditionally enable fast-clear in
+     * secondary cmdbufs and when reusing previous LRZ state.
+     */
+    cmd->state.lrz.fast_clear =
+-      view->image->lrz_layout.lrz_fc_size > 0 && !TU_DEBUG(NOLRZFC);
++      view->image->lrz_layout.lrz_fc_size > 0 && !TU_DEBUG(NOLRZFC) &&
++      !(cmd->device->physical_device->info->chip == A6XX &&
++        view->image->vk.format == VK_FORMAT_D32_SFLOAT_S8_UINT);
+ 
+    cmd->state.lrz.gpu_dir_tracking = has_gpu_tracking;
+    cmd->state.lrz.reuse_previous_state = !clears_depth;
+@@ -348,9 +350,11 @@
+    /* We may not have the depth attachment when executing in a secondary
+     * inside a render pass. This means we have to be even more optimistic than
+     * the normal case and enable fast clear even if the depth image doesn't
+     * support it.
+     */
+-   cmd->state.lrz.fast_clear = true;
++   cmd->state.lrz.fast_clear =
++      !(cmd->device->physical_device->info->chip == A6XX &&
++        att->format == VK_FORMAT_D32_SFLOAT_S8_UINT);
+ 
+    /* These are not used inside secondaries */
+    cmd->state.lrz.image_view = NULL;
+@@ -1073,8 +1077,10 @@
+    if (!range)
+       return;
+ 
+    bool fast_clear = image->lrz_layout.lrz_fc_size &&
+                      tu_lrzfc_depth_supported<CHIP>(pDepthStencil->depth) &&
+-                     !TU_DEBUG(NOLRZFC);
++                     !TU_DEBUG(NOLRZFC) &&
++                     !(CHIP == A6XX &&
++                       image->vk.format == VK_FORMAT_D32_SFLOAT_S8_UINT);
+ 
+    tu6_emit_lrz_buffer<CHIP>(&cmd->cs, image);
