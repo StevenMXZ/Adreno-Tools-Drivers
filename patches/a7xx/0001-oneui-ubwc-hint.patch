@@ -7,7 +7,7 @@ Reference: https://github.com/The412Banner/Banners-Turnip/commit/3a83927f3dbe3c4
 
 --- a/src/freedreno/vulkan/tu_device.cc
 +++ b/src/freedreno/vulkan/tu_device.cc
-@@ -1748,6 +1748,12 @@
+@@ -1761,6 +1761,12 @@ tu_physical_device_init(struct tu_physical_device *device,
        device->dev_info = info;
        device->info = &device->dev_info;
  
@@ -17,6 +17,6 @@ Reference: https://github.com/The412Banner/Banners-Turnip/commit/3a83927f3dbe3c4
 +         device->dev_info.props.enable_tp_ubwc_flag_hint = true;
 +#endif
 +
-       device->usable_gmem_size_gmem =
-          fd6_calc_gmem_cache_offsets(&info, device->gmem_size,
-                                      &device->config_gmem,
+       /* MSM has PC_CHICKEN_BITS_3 b20 set and firmware with the fix. */
+       if (!is_kgsl(instance))
+          device->dev_info.quirks.QCTDD11454083_indexed_draw_degenerate_prims = false;

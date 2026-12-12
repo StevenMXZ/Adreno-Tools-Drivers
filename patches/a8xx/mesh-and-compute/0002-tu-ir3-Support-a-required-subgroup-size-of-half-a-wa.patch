@@ -404,8 +404,8 @@ index 12c21f1e..767c7f28 100644
 -   p->minSubgroupSize = pdevice->info->threadsize_base;
 +   p->minSubgroupSize = tu_min_subgroup_size(pdevice);
     p->maxSubgroupSize = tu_subgroup_size(pdevice);
--   p->maxComputeWorkgroupSubgroups = pdevice->info->max_waves;
-+   p->maxComputeWorkgroupSubgroups = pdevice->info->max_waves *
+-   p->maxComputeWorkgroupSubgroups = pdevice->info->max_wg_waves;
++   p->maxComputeWorkgroupSubgroups = pdevice->info->max_wg_waves *
 +      pdevice->info->threadsize_base / p->minSubgroupSize;
     /* Only compute and fragment shaders can run with a doubled wave size, the
 -    * geometry stages always run at threadsize_base.  So when we expose more

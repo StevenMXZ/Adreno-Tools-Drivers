@@ -19,10 +19,10 @@ diff --git a/src/freedreno/common/freedreno_dev_info.h b/src/freedreno/common/fr
 index d0be37be..336142f6 100644
 --- a/src/freedreno/common/freedreno_dev_info.h
 +++ b/src/freedreno/common/freedreno_dev_info.h
-@@ -483,6 +483,11 @@ struct fd_dev_info {
- 
-       /* On a750+ SUBPASS_FENCE also implicitly does CCU_RESOLVE_CLEAN */
-       bool subpass_fence_cleans_resolve;
+@@ -597,6 +597,11 @@ struct fd_dev_info {
+        * together.
+        */
+       bool has_fs_wave_pair_mode;
 +
 +      /* On a8xx sampling a cube map with a direction that has no defined
 +       * face projection (NaN, the zero vector) may hang the GPU.

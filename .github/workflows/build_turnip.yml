@@ -1,4 +1,4 @@
-name: Build Turnip Unified Android
+name: Build Turnip Android
 
 on:
   workflow_dispatch:
@@ -10,6 +10,10 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [a7xx, a7xx-oneui, a8xx, a8xx-patched, unified]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -19,24 +23,32 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ninja-build unzip flex bison git perl python3-pip glslang-tools curl zip
           pip3 install --break-system-packages meson mako
-      - name: Build driver
+      - name: Build driver (${{ matrix.variant }})
+        env:
+          VARIANT: ${{ matrix.variant }}
         run: bash build_turnip.sh
+      - name: Locate ZIP
+        id: zip
+        run: |
+          archive=$(ls turnip_workdir/Turnip_v27.0.0-R3_*.zip)
+          test -f "$archive"
+          echo "path=$archive" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         id: upload
         continue-on-error: true
         with:
-          name: Turnip-v27.0.0-R3
-          path: turnip_workdir/Turnip_v27.0.0-R3.zip
+          name: Turnip-v27.0.0-R3-${{ matrix.variant }}
+          path: ${{ steps.zip.outputs.path }}
           if-no-files-found: error
       - name: Save ZIP in a private draft if artifact upload fails
         if: steps.upload.outcome == 'failure'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          archive=turnip_workdir/Turnip_v27.0.0-R3.zip
+          archive="${{ steps.zip.outputs.path }}"
           unzip -tq "$archive"
-          release_url=$(gh release create "ci-turnip-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+          release_url=$(gh release create "ci-turnip-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${{ matrix.variant }}" \
             "$archive" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft \
-            --title "Turnip R3 build ${GITHUB_RUN_NUMBER}" \
+            --title "Turnip R3 ${{ matrix.variant }} build ${GITHUB_RUN_NUMBER}" \
             --notes "GitHub Actions could not store the build artifact. This draft contains the ZIP from the build.")
           printf '[Download the ZIP from the draft release](%s)\n' "$release_url" >> "$GITHUB_STEP_SUMMARY"

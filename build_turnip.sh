@@ -12,11 +12,16 @@ NDKVER="android-ndk-r29"
 NDK="$WORKDIR/$NDKVER/toolchains/llvm/prebuilt/linux-x86_64/bin"
 MIN_API=28
 MESA_COMMIT="${MESA_COMMIT:-}"
+VARIANT="${VARIANT:-a7xx}"
 
 log() { echo -e "${green}$*${nocolor}"; }
 die() { echo -e "${red}$*${nocolor}" >&2; exit 1; }
 
 check_deps() {
+    case "$VARIANT" in
+        a7xx|a7xx-oneui|a8xx|a8xx-patched|unified) ;;
+        *) die "VARIANT inválido: $VARIANT (use a7xx, a7xx-oneui, a8xx, a8xx-patched ou unified)" ;;
+    esac
     local deps="git meson ninja unzip curl flex bison zip glslangValidator python3"
     for dep in $deps; do
         command -v "$dep" >/dev/null 2>&1 || die "Falta a dependência: $dep"
@@ -53,37 +58,67 @@ apply_patch() {
     git apply "$patch_file"
 }
 
-apply_unified_patches() {
-    local script patch_file
-
-    apply_patch a8xx/0001-device-compatibility.patch
-    for script in a8xx/apply_a8xx_gpus.py a8xx/a8xx_gpu_ids.py \
-                  a7xx/apply_a7xx_gen1_quirks.py \
-                  android/fix_gralloc_flushall.py android/add_aimapper_gralloc.py \
+apply_common_patches() {
+    local script
+    for script in android/fix_gralloc_flushall.py android/add_aimapper_gralloc.py \
                   android/add_ubwc_swapchain_usage.py; do
         python3 -B "$REPO_ROOT/patches/$script"
     done
 
-    for patch_file in "$REPO_ROOT"/patches/a8xx/mesh-and-compute/*.patch; do
-        apply_patch "a8xx/mesh-and-compute/$(basename "$patch_file")"
-    done
-    apply_patch a8xx/0002-scope-pipeline-and-mesh-to-a8xx.patch
-    apply_patch a7xx/0001-oneui-ubwc-hint.patch
-    apply_patch a6xx/0001-tu-a6xx-disable-d32s8-lrz-fast-clear.patch
+    # Disabled: Mesa main already narrows the D32S8 EARLY_Z_LATE_Z workaround
+    # to draws with stencil test (MR 46926). Kept in the repo for reference.
+    # apply_patch a6xx/0001-tu-a6xx-disable-d32s8-lrz-fast-clear.patch
     apply_patch a6xx/0002-kgsl-context-recovery.patch
     apply_patch common/tu-vauzi-mutable-ubwc.patch
-    python3 -B "$REPO_ROOT/patches/a8xx/restore_gen8_profiles.py"
 
+    grep -Fq 'U_GRALLOC_TYPE_AIMAPPER' src/util/u_gralloc/u_gralloc.h
+    grep -Fq 'vk_memory_budget_used(physical_device->memory_budget, 0)' src/freedreno/vulkan/tu_device.cc
+}
+
+apply_a7xx_patches() {
+    python3 -B "$REPO_ROOT/patches/a7xx/apply_a7xx_gen1_quirks.py"
+    # OneUI only: enables the TP UBWC flag hint on every Android FD740.
+    if [ "${1:-}" = "oneui" ]; then
+        apply_patch a7xx/0001-oneui-ubwc-hint.patch
+    fi
+}
+
+# $1 = "patched" adds the mesh shader / compute emulation series
+apply_a8xx_patches() {
+    local script patch_file
+
+    apply_patch a8xx/0001-device-compatibility.patch
+    for script in a8xx/apply_a8xx_gpus.py a8xx/a8xx_gpu_ids.py; do
+        python3 -B "$REPO_ROOT/patches/$script"
+    done
+
+    if [ "${1:-}" = "patched" ]; then
+        for patch_file in "$REPO_ROOT"/patches/a8xx/mesh-and-compute/*.patch; do
+            apply_patch "a8xx/mesh-and-compute/$(basename "$patch_file")"
+        done
+        apply_patch a8xx/0002-scope-pipeline-and-mesh-to-a8xx.patch
+    fi
+
+    python3 -B "$REPO_ROOT/patches/a8xx/restore_gen8_profiles.py"
     for script in a8xx/apply_a8xx_cat4_rpt.py a8xx/a8xx_resolve_cr_cntl.py \
                   a8xx/a8xx_lrz_color_mask.py; do
         python3 -B "$REPO_ROOT/patches/$script"
     done
 
-    grep -Fq 'U_GRALLOC_TYPE_AIMAPPER' src/util/u_gralloc/u_gralloc.h
     grep -Fq 'name="Adreno (TM) 825"' src/freedreno/common/freedreno_devices.py
     grep -Fq '0x44041430' src/freedreno/common/freedreno_devices.py
     grep -Fq '0x44051431' src/freedreno/common/freedreno_devices.py
-    grep -Fq 'vk_memory_budget_used(physical_device->memory_budget, 0)' src/freedreno/vulkan/tu_device.cc
+}
+
+apply_variant_patches() {
+    apply_common_patches
+    case "$VARIANT" in
+        a7xx)          apply_a7xx_patches ;;
+        a7xx-oneui)    apply_a7xx_patches oneui ;;
+        a8xx)          apply_a8xx_patches ;;
+        a8xx-patched)  apply_a8xx_patches patched ;;
+        unified)       apply_a7xx_patches; apply_a8xx_patches patched ;;
+    esac
     python3 -m py_compile src/freedreno/common/freedreno_devices.py
 }
 
@@ -176,22 +211,29 @@ EOF
 }
 
 package_driver() {
-    local mesa_sha header_version output_dir archive
+    local mesa_sha header_version output_dir archive suffix pretty
     mesa_sha="$(git rev-parse HEAD)"
     header_version="$(awk '$2 == "VK_HEADER_VERSION" {print $3}' include/vulkan/vulkan_core.h)"
     [[ "$header_version" =~ ^[0-9]+$ ]] || die "VK_HEADER_VERSION inválido"
     output_dir="$INSTALL_DIR/lib"
-    archive="$WORKDIR/Turnip_v27.0.0-R3.zip"
+    case "$VARIANT" in
+        a7xx)         suffix="A7xx";         pretty="A7xx" ;;
+        a7xx-oneui)   suffix="A7xx-OneUI";   pretty="A7xx OneUI" ;;
+        a8xx)         suffix="A8xx";         pretty="A8xx" ;;
+        a8xx-patched) suffix="A8xx-Patched"; pretty="A8xx Patched" ;;
+        unified)      suffix="Unified";      pretty="Unified" ;;
+    esac
+    archive="$WORKDIR/Turnip_v27.0.0-R3_${suffix}.zip"
 
-    python3 - "$mesa_sha" "$header_version" "$MIN_API" "$output_dir/meta.json" <<'PYMETA'
+    python3 - "$mesa_sha" "$header_version" "$MIN_API" "$output_dir/meta.json" "$pretty" <<'PYMETA'
 import json
 import sys
 from pathlib import Path
 
-commit, header_version, min_api, output = sys.argv[1:]
+commit, header_version, min_api, output, pretty = sys.argv[1:]
 meta = {
     "schemaVersion": 1,
-    "name": "Turnip v27.0.0-R3",
+    "name": f"Turnip v27.0.0-R3 {pretty}",
     "description": f"Mesa {commit}",
     "author": "StevenMXZ",
     "packageVersion": "R2",
@@ -215,7 +257,8 @@ main() {
     cd "$WORKDIR/mesa"
 
     log "Mesa: $(git rev-parse HEAD)"
-    apply_unified_patches
+    log "Variante: $VARIANT"
+    apply_variant_patches
     apply_android_ndk_fixes
     build_android
     package_driver
