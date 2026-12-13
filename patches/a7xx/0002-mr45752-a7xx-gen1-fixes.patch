@@ -1,0 +1,255 @@
+From 70fcc26da84c2ea077ff38b51e0386f9dda0e80f Mon Sep 17 00:00:00 2001
+From: Danylo Piliaiev <dpiliaiev@igalia.com>
+Date: Thu, 29 Oct 2026 13:50:10 +0100
+Subject: [PATCH 1/3] ir3: Don't prefetch descriptors outside of FS on a7xx
+ gen1
+
+On A725 a dummy prefetch sam.s2en in a vertex shader preamble may cause
+intermittent GPU faults. Dropping only the non-FS sam prefetches fixes it,
+but the blob doesn't emit any descriptor prefetches (sam, resinfo, ldc)
+in VS or CS preambles on A725, so don't prefetch descriptors outside of FS
+at all.
+
+Fixes hang in "God Of War".
+
+Assisted-by: LLM
+Signed-off-by: Danylo Piliaiev <dpiliaiev@igalia.com>
+---
+ src/freedreno/common/freedreno_dev_info.h | 6 ++++++
+ src/freedreno/common/freedreno_devices.py | 1 +
+ src/freedreno/ir3/ir3_nir.c               | 2 ++
+ 3 files changed, 9 insertions(+)
+
+diff --git a/src/freedreno/common/freedreno_dev_info.h b/src/freedreno/common/freedreno_dev_info.h
+index f8cb491587..daafbff3fa 100644
+--- a/src/freedreno/common/freedreno_dev_info.h
++++ b/src/freedreno/common/freedreno_dev_info.h
+@@ -584,6 +584,12 @@ struct fd_dev_info {
+        */
+       bool has_fsr_attachment_tile_mode;
+ 
++      /* On a7xx gen1 a dummy prefetch sam in a non-fragment shader preamble
++       * may cause GPU faults. The blob doesn't emit any descriptor prefetches
++       * outside of FS.
++       */
++      bool non_fs_descriptor_prefetch_quirk;
++
+       /* Whether SUBPASS_FENCE can be used as a lighter-weight GMEM-only
+        * UCHE invalidate and slice-local wait for by-region barriers.
+        */
+diff --git a/src/freedreno/common/freedreno_devices.py b/src/freedreno/common/freedreno_devices.py
+index 98cab0a0aa..bc79e149b1 100644
+--- a/src/freedreno/common/freedreno_devices.py
++++ b/src/freedreno/common/freedreno_devices.py
+@@ -833,6 +833,7 @@ a7xx_gen1 = GPUProps(
+         max_desc_prefetches_binning_vs = 16,
+         enable_tp_ubwc_flag_hint = True,
+         reading_shading_rate_requires_smask_quirk = True,
++        non_fs_descriptor_prefetch_quirk = True,
+         QCTDD07824087 = True,
+         QCTDD08049535 = True,
+         QCTDD08407086 = True,
+diff --git a/src/freedreno/ir3/ir3_nir.c b/src/freedreno/ir3/ir3_nir.c
+index 282bd3ebb1..2bd22340bb 100644
+--- a/src/freedreno/ir3/ir3_nir.c
++++ b/src/freedreno/ir3/ir3_nir.c
+@@ -1730,6 +1730,8 @@ ir3_nir_lower_variant(struct ir3_shader_variant *so,
+    progress |= OPT(s, ir3_nir_lower_ubo_loads, so);
+ 
+    if (so->compiler->gen >= 7 &&
++       (s->info.stage == MESA_SHADER_FRAGMENT ||
++        !so->compiler->info->props.non_fs_descriptor_prefetch_quirk) &&
+        !(ir3_shader_debug & (IR3_DBG_NOPREAMBLE | IR3_DBG_NODESCPREFETCH)))
+       progress |= OPT(s, ir3_nir_opt_prefetch_descriptors, so);
+ 
+-- 
+2.56.0
+
+
+From 77145eca5a2aab82f8ccbca6fb1424cc3f52022b Mon Sep 17 00:00:00 2001
+From: Danylo Piliaiev <dpiliaiev@igalia.com>
+Date: Thu, 29 Oct 2026 15:26:44 +0100
+Subject: [PATCH 2/3] ir3: Implement QCTDD07073560 quirk on a7xx gen1
+
+VS + early preamble + control flow in early preamble caused rendering
+corruptions when several draws with same pipeline ran back to back.
+A WFI between the draws, or removing control flow from the preamble
+fixed the issue. Proprietary driver doesn't control flow in early preamble.
+
+Disable early preamble when the preamble has conditional branches.
+
+Fixes at least "The Witcher 3" rendering.
+
+Assisted-by: LLM
+Signed-off-by: Danylo Piliaiev <dpiliaiev@igalia.com>
+---
+ src/freedreno/common/freedreno_dev_info.h  |  4 ++++
+ src/freedreno/common/freedreno_dev_info.py |  1 +
+ src/freedreno/common/freedreno_devices.py  |  1 +
+ src/freedreno/ir3/ir3_legalize.c           | 25 ++++++++++++++++++++++
+ 4 files changed, 31 insertions(+)
+
+diff --git a/src/freedreno/common/freedreno_dev_info.h b/src/freedreno/common/freedreno_dev_info.h
+index daafbff3fa..2312d1bd99 100644
+--- a/src/freedreno/common/freedreno_dev_info.h
++++ b/src/freedreno/common/freedreno_dev_info.h
+@@ -619,6 +619,10 @@ struct fd_dev_info {
+        * of dst_type
+        */
+       bool QCTDD06363318_movs_half : 1;
++      /* Control flow in the early preamble may cause corruptions, e.g. with
++       * several back to back draws using the same VS.
++       */
++      bool QCTDD07073560_no_ep_branch : 1;
+       /* alias.tex gives wrong results when a tex instruction has a half and
+        * a full alias register with the same number, e.g. hr40.x and r40.x.
+        */
+diff --git a/src/freedreno/common/freedreno_dev_info.py b/src/freedreno/common/freedreno_dev_info.py
+index 3896dbe090..6e1dc0ede6 100644
+--- a/src/freedreno/common/freedreno_dev_info.py
++++ b/src/freedreno/common/freedreno_dev_info.py
+@@ -44,6 +44,7 @@ class CCUColorCacheFraction(Enum):
+ quirk_names = {
+     "QCTDD05884411": "stencil_toggle",
+     "QCTDD06363318": "movs_half",
++    "QCTDD07073560": "no_ep_branch",
+     "QCTDD07824087": "alias_fp_hp",
+     "QCTDD08049535": "numnonposvar_alignment",
+     "QCTDD08407086": "cs_lock_unlock",
+diff --git a/src/freedreno/common/freedreno_devices.py b/src/freedreno/common/freedreno_devices.py
+index bc79e149b1..48cadf96b1 100644
+--- a/src/freedreno/common/freedreno_devices.py
++++ b/src/freedreno/common/freedreno_devices.py
+@@ -834,6 +834,7 @@ a7xx_gen1 = GPUProps(
+         enable_tp_ubwc_flag_hint = True,
+         reading_shading_rate_requires_smask_quirk = True,
+         non_fs_descriptor_prefetch_quirk = True,
++        QCTDD07073560 = True,
+         QCTDD07824087 = True,
+         QCTDD08049535 = True,
+         QCTDD08407086 = True,
+diff --git a/src/freedreno/ir3/ir3_legalize.c b/src/freedreno/ir3/ir3_legalize.c
+index abe8f6b5df..877963894d 100644
+--- a/src/freedreno/ir3/ir3_legalize.c
++++ b/src/freedreno/ir3/ir3_legalize.c
+@@ -2534,6 +2534,7 @@ ir3_legalize(struct ir3 *ir, struct ir3_shader_variant *so, int *max_bary,
+    bool gpr_in_preamble = false;
+    bool pred_in_preamble = false;
+    bool relative_in_preamble = false;
++   bool branch_in_preamble = false;
+    bool in_preamble = start_block != ir3_start_block(ir);
+    bool has_preamble = start_block != ir3_start_block(ir);
+ 
+@@ -2580,6 +2581,26 @@ ir3_legalize(struct ir3 *ir, struct ir3_shader_variant *so, int *max_bary,
+              !(instr->dsts[0]->flags & IR3_REG_UNIFORM)) {
+             pred_in_preamble = true;
+          }
++
++         /* Only conditional branches indicate control flow in the preamble.
++          * The preamble itself always has an unconditional jump at the end of
++          * its empty else block, it's removed later by opt_jump.
++          */
++         if (in_preamble) {
++            switch (instr->opc) {
++            case OPC_BR:
++            case OPC_BRAO:
++            case OPC_BRAA:
++            case OPC_BRAC:
++            case OPC_BANY:
++            case OPC_BALL:
++            case OPC_BRAX:
++               branch_in_preamble = true;
++               break;
++            default:
++               break;
++            }
++         }
+       }
+    }
+ 
+@@ -2588,6 +2609,10 @@ ir3_legalize(struct ir3 *ir, struct ir3_shader_variant *so, int *max_bary,
+       ir->compiler->info->props.has_early_preamble &&
+       !(ir3_shader_debug & IR3_DBG_NOEARLYPREAMBLE);
+ 
++   if (branch_in_preamble && so->early_preamble &&
++       IR3_QUIRK(ir->compiler, QCTDD07073560_no_ep_branch))
++      so->early_preamble = false;
++
+    if (relative_in_preamble && so->early_preamble &&
+        IR3_QUIRK(ctx->compiler, QCTDD10789828_no_a0_ep))
+       so->early_preamble = false;
+-- 
+2.56.0
+
+
+From 2f587e87db9c6b265e5ee7dec052e888ec7f6ce6 Mon Sep 17 00:00:00 2001
+From: Danylo Piliaiev <dpiliaiev@igalia.com>
+Date: Thu, 29 Oct 2026 16:02:44 +0100
+Subject: [PATCH 3/3] ir3: Don't reuse GPRs for alias.tex groups on a7xx gen1
+
+On a7xx gen1 alias.tex gives wrong results when the alias registers
+are GPRs that the shader also uses, as happens when an alias group
+reuses the GPRs of some of its sources. The blob only uses r40+ for
+alias registers there.
+
+Fixes "Dirt Rally 2" and many other games.
+
+Assisted-by: LLM
+Signed-off-by: Danylo Piliaiev <dpiliaiev@igalia.com>
+---
+ src/freedreno/common/freedreno_dev_info.h | 7 +++++++
+ src/freedreno/common/freedreno_devices.py | 1 +
+ src/freedreno/ir3/ir3_alias.c             | 5 +++++
+ 3 files changed, 13 insertions(+)
+
+diff --git a/src/freedreno/common/freedreno_dev_info.h b/src/freedreno/common/freedreno_dev_info.h
+index 2312d1bd99..4e602c70f6 100644
+--- a/src/freedreno/common/freedreno_dev_info.h
++++ b/src/freedreno/common/freedreno_dev_info.h
+@@ -590,6 +590,13 @@ struct fd_dev_info {
+        */
+       bool non_fs_descriptor_prefetch_quirk;
+ 
++      /* On a7xx gen1 alias.tex gives wrong results when the alias registers
++       * are GPRs that the shader also uses, as happens when an alias group
++       * reuses the GPRs of some of its sources. The blob only uses r40+ for
++       * alias registers there.
++       */
++      bool alias_tex_no_gpr_reuse_quirk;
++
+       /* Whether SUBPASS_FENCE can be used as a lighter-weight GMEM-only
+        * UCHE invalidate and slice-local wait for by-region barriers.
+        */
+diff --git a/src/freedreno/common/freedreno_devices.py b/src/freedreno/common/freedreno_devices.py
+index 48cadf96b1..d41adff38b 100644
+--- a/src/freedreno/common/freedreno_devices.py
++++ b/src/freedreno/common/freedreno_devices.py
+@@ -834,6 +834,7 @@ a7xx_gen1 = GPUProps(
+         enable_tp_ubwc_flag_hint = True,
+         reading_shading_rate_requires_smask_quirk = True,
+         non_fs_descriptor_prefetch_quirk = True,
++        alias_tex_no_gpr_reuse_quirk = True,
+         QCTDD07073560 = True,
+         QCTDD07824087 = True,
+         QCTDD08049535 = True,
+diff --git a/src/freedreno/ir3/ir3_alias.c b/src/freedreno/ir3/ir3_alias.c
+index 6517722449..05df7be532 100644
+--- a/src/freedreno/ir3/ir3_alias.c
++++ b/src/freedreno/ir3/ir3_alias.c
+@@ -395,8 +395,13 @@ alloc_alias(struct alias_table_state *state, struct ir3_instruction *instr,
+     */
+    unsigned best_reg = INVALID_REG;
+    unsigned best_num_reused = 0;
++   bool can_reuse =
++      !instr->block->shader->compiler->info->props.alias_tex_no_gpr_reuse_quirk;
+ 
+    foreach_src_in_alias_group_n (alias, alias_n, instr, first_src_n) {
++      if (!can_reuse)
++         break;
++
+       if (used_regs[alias_n] == INVALID_REG) {
+          /* No (free) GPR is used by this alias. */
+          continue;
+-- 
+2.56.0
+

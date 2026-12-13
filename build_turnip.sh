@@ -58,25 +58,25 @@ apply_patch() {
     git apply "$patch_file"
 }
 
-apply_common_patches() {
+apply_android_infra() {
     local script
     for script in android/fix_gralloc_flushall.py android/add_aimapper_gralloc.py \
                   android/add_ubwc_swapchain_usage.py; do
         python3 -B "$REPO_ROOT/patches/$script"
     done
 
-    apply_patch a6xx/0002-kgsl-context-recovery.patch
-    apply_patch common/tu-vauzi-mutable-ubwc.patch
-
     grep -Fq 'U_GRALLOC_TYPE_AIMAPPER' src/util/u_gralloc/u_gralloc.h
     grep -Fq 'vk_memory_budget_used(physical_device->memory_budget, 0)' src/freedreno/vulkan/tu_device.cc
 }
 
+apply_extra_common_patches() {
+    apply_patch a6xx/0002-kgsl-context-recovery.patch
+    apply_patch common/tu-vauzi-mutable-ubwc.patch
+}
+
 apply_a7xx_patches() {
-    # Mesa main still forces LATE_Z for D32S8 + discard on A6xx (costs perf).
-    # This drops that workaround and disables LRZ fast clear for D32S8 instead.
-    apply_patch a6xx/0001-tu-a6xx-disable-d32s8-lrz-fast-clear.patch
-    python3 -B "$REPO_ROOT/patches/a7xx/apply_a7xx_gen1_quirks.py"
+    apply_patch a7xx/0002-mr45752-a7xx-gen1-fixes.patch
+    apply_patch a7xx/0003-re-engine-a6xx-a7xx-gen1.patch
     # OneUI only: enables the TP UBWC flag hint on every Android FD740.
     if [ "${1:-}" = "oneui" ]; then
         apply_patch a7xx/0001-oneui-ubwc-hint.patch
@@ -111,13 +111,28 @@ apply_a8xx_patches() {
 }
 
 apply_variant_patches() {
-    apply_common_patches
+    apply_android_infra
     case "$VARIANT" in
-        a7xx)          apply_a7xx_patches ;;
-        a7xx-oneui)    apply_a7xx_patches oneui ;;
-        a8xx)          apply_a8xx_patches ;;
-        a8xx-patched)  apply_a8xx_patches patched ;;
-        unified)       apply_a7xx_patches; apply_a8xx_patches patched ;;
+        a7xx)
+            apply_a7xx_patches
+            ;;
+        a7xx-oneui)
+            apply_a7xx_patches oneui
+            ;;
+        a8xx)
+            apply_extra_common_patches
+            apply_a8xx_patches
+            ;;
+        a8xx-patched)
+            apply_extra_common_patches
+            apply_a8xx_patches patched
+            ;;
+        unified)
+            apply_extra_common_patches
+            apply_patch a6xx/0001-tu-a6xx-disable-d32s8-lrz-fast-clear.patch
+            python3 -B "$REPO_ROOT/patches/a7xx/apply_a7xx_gen1_quirks.py"
+            apply_a8xx_patches patched
+            ;;
     esac
     python3 -m py_compile src/freedreno/common/freedreno_devices.py
 }

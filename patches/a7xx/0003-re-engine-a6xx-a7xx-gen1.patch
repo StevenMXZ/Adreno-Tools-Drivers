@@ -1,0 +1,472 @@
+From bb3c74ae3454d8f9901c6d7e7619eea9c55453bf Mon Sep 17 00:00:00 2001
+From: Artem Peshkov <slimstalker@gmail.com>
+Date: Sun, 13 Dec 2026 22:57:09 +0500
+Subject: [PATCH] HACK: tu: Add experimental newer RE Engine games on a6xx/a7xx_gen1 workarounds
+
+Experimental AtomicInt64 emulation and geometry fixes for newer RE
+Engine games on A7xx gen1 and older Adreno GPUs.
+Tested only with RE9 on Adreno 725.
+---
+ src/freedreno/common/freedreno_dev_info.h    |   2 +
+ src/freedreno/common/freedreno_devices.py    |   2 +
+ src/freedreno/vulkan/00-turnip-defaults.conf |  12 ++
+ src/freedreno/vulkan/tu_device.cc            |  25 +++-
+ src/freedreno/vulkan/tu_device.h             |   5 +-
+ src/freedreno/vulkan/tu_drirc_gen.py         |   3 +
+ src/freedreno/vulkan/tu_pipeline.cc          |  75 ++++++++++++
+ src/freedreno/vulkan/tu_shader.cc            | 118 +++++++++++++++++++
+ src/freedreno/vulkan/tu_shader.h             |   2 +
+ 9 files changed, 241 insertions(+), 3 deletions(-)
+
+diff --git a/src/freedreno/common/freedreno_dev_info.h b/src/freedreno/common/freedreno_dev_info.h
+index 4e602c7..7ed92ca 100644
+--- a/src/freedreno/common/freedreno_dev_info.h
++++ b/src/freedreno/common/freedreno_dev_info.h
+@@ -221,6 +221,8 @@ struct fd_dev_info {
+        */
+       bool has_cp_reg_write;
+ 
++      bool has_32b_only_ssbo_atomics;
++
+       bool has_8bpp_ubwc;
+ 
+       bool has_lpac;
+diff --git a/src/freedreno/common/freedreno_devices.py b/src/freedreno/common/freedreno_devices.py
+index d41adff..071e749 100644
+--- a/src/freedreno/common/freedreno_devices.py
++++ b/src/freedreno/common/freedreno_devices.py
+@@ -106,6 +106,7 @@ add_gpus([
+ #  FD_DEV_FEATURES=has_fs_tex_prefetch=0:max_sets=4
+ 
+ a6xx_base = GPUProps(
++        has_32b_only_ssbo_atomics = True,
+         has_cp_reg_write = True,
+         has_8bpp_ubwc = True,
+         has_gmem_fast_clear = True,
+@@ -826,6 +827,7 @@ a7xx_base = GPUProps(
+     )
+ 
+ a7xx_gen1 = GPUProps(
++        has_32b_only_ssbo_atomics = True,
+         supports_uav_ubwc = True,
+         # Measured on a725.
+         max_desc_prefetches_fs = 4,
+diff --git a/src/freedreno/vulkan/00-turnip-defaults.conf b/src/freedreno/vulkan/00-turnip-defaults.conf
+index a5cd57d..76dc696 100644
+--- a/src/freedreno/vulkan/00-turnip-defaults.conf
++++ b/src/freedreno/vulkan/00-turnip-defaults.conf
+@@ -93,6 +93,18 @@
+              -->
+             <option name="tu_allow_oob_indirect_ubo_loads" value="true" />
+         </engine>
++        <application name="Resident Evil Requiem"
++                     application_name_match="^[rR][eE]9[.][eE][xX][eE]$">
++            <option name="tu_enable_re_engine_compat" value="true" />
++        </application>
++        <application name="PRAGMATA"
++                     application_name_match="^[pP][rR][aA][gG][mM][aA][tT][aA][.][eE][xX][eE]$">
++            <option name="tu_enable_re_engine_compat" value="true" />
++        </application>
++        <application name="Monster Hunter Stories 3: Twisted Reflection"
++                     application_name_match="^[mM][oO][nN][sS][tT][eE][rR]_[hH][uU][nN][tT][eE][rR]_[sS][tT][oO][rR][iI][eE][sS]_3_[tT][wW][iI][sS][tT][eE][dD]_[rR][eE][fF][lL][eE][cC][tT][iI][oO][nN][.][eE][xX][eE]$">
++            <option name="tu_enable_re_engine_compat" value="true" />
++        </application>
+         <application name="Sons Of The Forest" application_name_match="SonsOfTheForest.exe">
+             <option name="tu_ignore_frag_depth_direction" value="true" />
+         </application>
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index d735338..1649a00 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -97,6 +97,13 @@ tu_physical_device_compiler_options_init(struct tu_physical_device *device,
+       device->compiler_options.enable_ssbo_emulation = instance->drirc.misc.enable_ssbo_emulation;
+    }
+ 
++   const char *engine = instance->vk.app_info.engine_name;
++   device->compiler_options.enable_re_engine_compat =
++      device->info->props.has_32b_only_ssbo_atomics &&
++      !device->info->props.has_64b_ssbo_atomics &&
++      instance->drirc.misc.enable_re_engine_compat &&
++      engine && !strcmp(engine, "vkd3d");
++
+    device->compiler_options.allow_oob_indirect_ubo_loads =
+       device->instance->drirc.misc.allow_oob_indirect_ubo_loads;
+ 
+@@ -288,7 +295,8 @@ get_device_extensions(const struct tu_physical_device *device,
+       .KHR_sampler_mirror_clamp_to_edge = true,
+       .KHR_sampler_ycbcr_conversion = true,
+       .KHR_separate_depth_stencil_layouts = true,
+-      .KHR_shader_atomic_int64 = device->info->props.has_64b_ssbo_atomics,
++      .KHR_shader_atomic_int64 = device->info->props.has_64b_ssbo_atomics ||
++                                 device->compiler_options.enable_re_engine_compat,
+       .KHR_shader_clock = true,
+       .KHR_shader_draw_parameters = true,
+       .KHR_shader_expect_assume = true,
+@@ -536,7 +544,8 @@ tu_get_features(struct tu_physical_device *pdevice,
+    features->uniformAndStorageBuffer8BitAccess   = pdevice->info->props.storage_8bit;
+    features->storagePushConstant8                = true;
+    features->shaderBufferInt64Atomics =
+-      pdevice->info->props.has_64b_ssbo_atomics;
++      pdevice->info->props.has_64b_ssbo_atomics ||
++      pdevice->compiler_options.enable_re_engine_compat;
+    features->shaderSharedInt64Atomics            = false;
+    features->shaderFloat16                       = true;
+    features->shaderInt8                          = true;
+@@ -3010,6 +3019,7 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
+ 
+    struct tu6_global *global = NULL;
+    uint32_t global_size = sizeof(struct tu6_global);
++   uint32_t lock_offset = 0;
+    struct vk_pipeline_cache_create_info pcc_info = { };
+ 
+    for (unsigned i = 0; i < pCreateInfo->queueCreateInfoCount; i++) {
+@@ -3114,6 +3124,12 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
+    if (device->vk.enabled_features.customBorderColors)
+       global_size += TU_BORDER_COLOR_COUNT * sizeof(struct bcolor_entry);
+ 
++   if (physical_device->compiler_options.enable_re_engine_compat &&
++       device->vk.enabled_features.shaderBufferInt64Atomics) {
++      lock_offset = align(global_size, 64);
++      global_size = lock_offset + TU_UMAX64_LOCK_BYTES;
++   }
++
+    tu_bo_suballocator_init(
+       &device->pipeline_suballoc, device, 128 * 1024,
+       static_cast<enum tu_bo_alloc_flags>(TU_BO_ALLOC_GPU_READ_ONLY |
+@@ -3156,6 +3172,11 @@ tu_CreateDevice(VkPhysicalDevice physicalDevice,
+ 
+    global = static_cast<struct tu6_global *>(device->global_bo->map);
+    device->global_bo_map = global;
++   if (lock_offset) {
++      device->umax64_lock_iova = device->global_bo->iova + lock_offset;
++      memset(static_cast<uint8_t *>(device->global_bo->map) + lock_offset, 0,
++             TU_UMAX64_LOCK_BYTES);
++   }
+    tu_init_clear_blit_shaders(device);
+ 
+    if (device->vk.enabled_features.accelerationStructure &&
+diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
+index 0ef3a06..60a26ea 100644
+--- a/src/freedreno/vulkan/tu_device.h
++++ b/src/freedreno/vulkan/tu_device.h
+@@ -40,6 +40,7 @@
+ #define TU_BORDER_COLOR_BUILTIN 6
+ 
+ #define TU_BLIT_SHADER_SIZE 4096
++#define TU_UMAX64_LOCK_BYTES (64u * 1024u)
+ 
+ /* extra space in vsc draw/prim streams */
+ #define VSC_PAD 0x40
+@@ -160,7 +161,8 @@ struct tu_physical_device
+       bool allow_oob_indirect_ubo_loads : 1;
+       bool no_multi_pos : 1;
+       bool compute_round_robin : 1;
+-      uint32_t padding : 27;
++      bool enable_re_engine_compat : 1;
++      uint32_t padding : 26;
+    } compiler_options;
+ 
+    struct {
+@@ -344,6 +346,7 @@ struct tu_device
+ 
+    struct tu_bo *global_bo;
+    struct tu6_global *global_bo_map;
++   uint64_t umax64_lock_iova;
+ 
+    struct tu_bo *null_accel_struct_bo;
+ 
+diff --git a/src/freedreno/vulkan/tu_drirc_gen.py b/src/freedreno/vulkan/tu_drirc_gen.py
+index b46cc2f..d09fe78 100644
+--- a/src/freedreno/vulkan/tu_drirc_gen.py
++++ b/src/freedreno/vulkan/tu_drirc_gen.py
+@@ -119,6 +119,9 @@ def declare_options():
+         B("tu_enable_texel_buffer_emulation", False,
+           "Emulate texel buffers to allow a higher limit for elements that is in line with what some D3D12 games expect",
+           c_name="enable_texel_buffer_emulation"),
++        B("tu_enable_re_engine_compat", False,
++          "Experimental AtomicInt64 emulation for newer RE Engine games",
++          c_name="enable_re_engine_compat"),
+         B("tu_enable_ssbo_emulation", False,
+           "Emulate SSBOs to allow a higher limit for elements that is in line with what some D3D12 games expect",
+           c_name="enable_ssbo_emulation"),
+diff --git a/src/freedreno/vulkan/tu_pipeline.cc b/src/freedreno/vulkan/tu_pipeline.cc
+index 18cb616..64a20ab 100644
+--- a/src/freedreno/vulkan/tu_pipeline.cc
++++ b/src/freedreno/vulkan/tu_pipeline.cc
+@@ -13,12 +13,14 @@
+ #include "nir/nir_builder.h"
+ #include "nir/nir_serialize.h"
+ #include "spirv/nir_spirv.h"
++#include "spirv/spirv.h"
+ #include "util/mesa-blake3.h"
+ #include "util/shader_stats.h"
+ #include "util/u_debug.h"
+ #include "vk_nir.h"
+ #include "vk_pipeline.h"
+ #include "vk_render_pass.h"
++#include "vk_shader_module.h"
+ #include "vk_util.h"
+ 
+ #include "common/freedreno_guardband.h"
+@@ -4993,6 +4995,64 @@ tu_CreateGraphicsPipelines(VkDevice device,
+ }
+ TU_GENX(tu_CreateGraphicsPipelines);
+ 
++static VkResult
++tu_re_engine_local_queue(struct tu_device *dev,
++                   const VkPipelineShaderStageCreateInfo *stage,
++                   struct vk_shader_module **out)
++{
++   VK_FROM_HANDLE(vk_shader_module, module, stage->module);
++   const VkShaderModuleCreateInfo *in =
++      vk_find_struct_const(stage->pNext, SHADER_MODULE_CREATE_INFO);
++   if ((module ? module->nir != nullptr : !in) || strcmp(stage->pName, "main"))
++      return VK_SUCCESS;
++
++   const uint32_t *code = module ? reinterpret_cast<const uint32_t *>(module->data)
++                                 : in->pCode;
++   const size_t size = module ? module->size : in->codeSize;
++   static const struct {
++      uint64_t fnv1;
++      uint32_t bytes;
++      uint16_t cmp[3];
++   } queues[] = {
++      { UINT64_C(0x72b19b7ccb4537af), 35828, {1807, 2694, 4043} },
++      { UINT64_C(0xc3a19dfe26c7ce53), 48748, {5326, 5888, 7237} },
++      { UINT64_C(0xc9c9fb00194d9022), 35932, {1698, 2260, 3609} },
++      { UINT64_C(0xd9b38bbe88d605b4), 38368, {1905, 2792, 4141} },
++      { UINT64_C(0xe0b78cd853a9e3f2), 36520, {1706, 2268, 3617} },
++   };
++
++   for (const auto &q : queues) {
++      if (size != q.bytes)
++         continue;
++      uint64_t hash = UINT64_C(0xcbf29ce484222325);
++      for (size_t i = 0; i < size; i++)
++         hash = hash * UINT64_C(0x100000001b3) ^ reinterpret_cast<const uint8_t *>(code)[i];
++      if (hash != q.fnv1)
++         continue;
++
++      for (unsigned i = 0; i < ARRAY_SIZE(q.cmp); i++) {
++         const auto op = i ? SpvOpUGreaterThan : SpvOpSGreaterThan;
++         if (code[q.cmp[i]] != ((5u << 16) | op))
++            return VK_SUCCESS;
++      }
++
++      auto *copy = static_cast<vk_shader_module *>(vk_object_alloc(
++         &dev->vk, nullptr, sizeof(vk_shader_module) + size, VK_OBJECT_TYPE_SHADER_MODULE));
++      if (!copy)
++         return VK_ERROR_OUT_OF_HOST_MEMORY;
++      copy->nir = nullptr;
++      copy->size = q.bytes;
++      memcpy(copy->data, code, size);
++      auto *words = reinterpret_cast<uint32_t *>(copy->data);
++      for (uint16_t pos : q.cmp)
++         words[pos + 3] = words[pos + 4];
++      _mesa_blake3_compute(words, size, copy->hash);
++      *out = copy;
++      break;
++   }
++   return VK_SUCCESS;
++}
++
+ template <chip CHIP>
+ static VkResult
+ tu_compute_pipeline_create(VkDevice device,
+@@ -5087,8 +5147,23 @@ tu_compute_pipeline_create(VkDevice device,
+ 
+       struct ir3_shader_key ir3_key = {};
+ 
++      struct vk_shader_module *patched = nullptr;
++      VkPipelineShaderStageCreateInfo local_stage;
++      if (dev->physical_device->compiler_options.enable_re_engine_compat) {
++         result = tu_re_engine_local_queue(dev, stage_info, &patched);
++         if (result != VK_SUCCESS)
++            goto fail;
++         if (patched) {
++            local_stage = *stage_info;
++            local_stage.module = vk_shader_module_to_handle(patched);
++            stage_info = &local_stage;
++         }
++      }
++
+       nir_shader *nir = tu_spirv_to_nir(dev, pipeline_mem_ctx, flags,
+                                         stage_info, &key, MESA_SHADER_COMPUTE);
++      if (patched)
++         vk_object_free(&dev->vk, nullptr, patched);
+ 
+       nir_initial_disasm = executable_info ?
+          nir_shader_as_str(nir, pipeline->base.executables_mem_ctx) : NULL;
+diff --git a/src/freedreno/vulkan/tu_shader.cc b/src/freedreno/vulkan/tu_shader.cc
+index 2b6a60f..cea546c 100644
+--- a/src/freedreno/vulkan/tu_shader.cc
++++ b/src/freedreno/vulkan/tu_shader.cc
+@@ -3499,6 +3499,111 @@ tu_shader_deserialize(struct vk_pipeline_cache *cache,
+    return &shader->base;
+ }
+ 
++struct tu_umax64_ctx {
++   uint64_t lock_iova;
++   bool unsupported;
++};
++
++static bool
++tu_lower_umax64(nir_builder *b, nir_intrinsic_instr *intr, void *data)
++{
++   auto *ctx = static_cast<tu_umax64_ctx *>(data);
++   const bool ssbo = intr->intrinsic == nir_intrinsic_ssbo_atomic;
++   if (!ssbo && intr->intrinsic != nir_intrinsic_global_atomic &&
++       intr->intrinsic != nir_intrinsic_ssbo_atomic_swap &&
++       intr->intrinsic != nir_intrinsic_global_atomic_swap)
++      return false;
++
++   if (intr->def.bit_size != 64)
++      return false;
++
++   const bool fs = b->shader->info.stage == MESA_SHADER_FRAGMENT;
++   if (!ssbo || nir_intrinsic_atomic_op(intr) != nir_atomic_op_umax ||
++       nir_intrinsic_offset_shift(intr) > 3 ||
++       (!fs && b->shader->info.stage != MESA_SHADER_COMPUTE)) {
++      ctx->unsupported = true;
++      return false;
++   }
++
++   b->cursor = nir_before_instr(&intr->instr);
++   nir_def *zero = nir_imm_int(b, 0);
++   nir_def *one = nir_imm_int(b, 1);
++   nir_def *desc = intr->src[0].ssa;
++   nir_def *off = nir_ishl_imm(b, intr->src[1].ssa,
++                              nir_intrinsic_offset_shift(intr));
++   nir_def *hi = nir_iadd_imm(b, off, 4);
++   nir_def *index = nir_iand_imm(b, nir_ushr_imm(b, off, 1),
++                                TU_UMAX64_LOCK_BYTES - 4);
++   nir_def *lock = nir_iadd(b, nir_imm_int64(b, ctx->lock_iova), nir_u2u64(b, index));
++   const bool used = !nir_def_is_unused(&intr->def);
++   nir_variable *old = used ?
++      nir_local_variable_create(b->impl, glsl_uint64_t_type(), "old64") : nullptr;
++   auto *tries = nir_local_variable_create(b->impl, glsl_uint_type(), "tries");
++   if (used)
++      nir_store_var(b, old, nir_imm_int64(b, 0), 1);
++   nir_store_var(b, tries, zero, 1);
++   if (fs)
++      nir_push_if(b, nir_inot(b, nir_is_helper_invocation(b, 1)));
++
++   nir_loop *loop = nir_push_loop(b);
++   nir_def *was = nir_global_atomic_swap(b, 32, lock, zero, one,
++                                        .atomic_op = nir_atomic_op_cmpxchg);
++   nir_push_if(b, nir_ieq_imm(b, was, 0));
++   auto modes = static_cast<nir_variable_mode>(nir_var_mem_global | nir_var_mem_ssbo);
++   nir_scoped_memory_barrier(b, SCOPE_DEVICE, NIR_MEMORY_ACQUIRE, modes);
++   auto access = nir_intrinsic_access(intr);
++   if (used) {
++      nir_def *low = nir_ssbo_atomic(b, 32, desc, off, zero,
++                                     .atomic_op = nir_atomic_op_ior, .access = access);
++      nir_def *high = nir_ssbo_atomic(b, 32, desc, hi, zero,
++                                      .atomic_op = nir_atomic_op_ior, .access = access);
++      nir_def *prior = nir_pack_64_2x32_split(b, low, high);
++      nir_store_var(b, old, prior, 1);
++      nir_def *v = intr->src[2].ssa;
++      nir_push_if(b, nir_ult(b, prior, v));
++      nir_ssbo_atomic(b, 32, desc, off, nir_unpack_64_2x32_split_x(b, v),
++                      .atomic_op = nir_atomic_op_xchg, .access = access);
++      nir_ssbo_atomic(b, 32, desc, hi, nir_unpack_64_2x32_split_y(b, v),
++                      .atomic_op = nir_atomic_op_xchg, .access = access);
++      nir_pop_if(b, nullptr);
++   } else {
++      nir_def *v = intr->src[2].ssa;
++      nir_def *v_hi = nir_unpack_64_2x32_split_y(b, v);
++      nir_def *v_lo = nir_unpack_64_2x32_split_x(b, v);
++      nir_def *high = nir_ssbo_atomic(b, 32, desc, hi, zero,
++                                     .atomic_op = nir_atomic_op_ior, .access = access);
++      nir_push_if(b, nir_ult(b, high, v_hi));
++      nir_ssbo_atomic(b, 32, desc, off, v_lo,
++                      .atomic_op = nir_atomic_op_xchg, .access = access);
++      nir_ssbo_atomic(b, 32, desc, hi, v_hi,
++                      .atomic_op = nir_atomic_op_xchg, .access = access);
++      nir_push_else(b, nullptr);
++      nir_push_if(b, nir_ieq(b, high, v_hi));
++      nir_ssbo_atomic(b, 32, desc, off, v_lo,
++                      .atomic_op = nir_atomic_op_umax, .access = access);
++      nir_pop_if(b, nullptr);
++      nir_pop_if(b, nullptr);
++   }
++   nir_scoped_memory_barrier(b, SCOPE_DEVICE, NIR_MEMORY_RELEASE, modes);
++   nir_global_atomic(b, 32, lock, zero, .atomic_op = nir_atomic_op_xchg);
++   nir_jump(b, nir_jump_break);
++   nir_pop_if(b, nullptr);
++
++   nir_def *count = nir_iadd_imm(b, nir_load_var(b, tries), 1);
++   nir_store_var(b, tries, count, 1);
++   nir_push_if(b, nir_uge_imm(b, count, 1024));
++   nir_jump(b, nir_jump_break);
++   nir_pop_if(b, nullptr);
++   nir_pop_loop(b, loop);
++   if (fs)
++      nir_pop_if(b, nullptr);
++   if (used)
++      nir_def_replace(&intr->def, nir_load_var(b, old));
++   else
++      nir_instr_remove(&intr->instr);
++   return true;
++}
++
+ void
+ tu_lower_nir(struct tu_device *dev,
+              nir_shader *nir,
+@@ -3674,6 +3779,15 @@ tu_lower_nir(struct tu_device *dev,
+       NIR_PASS(_, nir, nir_lower_mem_access_bit_sizes, &options);
+    }
+ 
++   if (key->umax64_lock_iova) {
++      tu_umax64_ctx ctx = {key->umax64_lock_iova, false};
++      if (nir_shader_intrinsics_pass(nir, tu_lower_umax64, nir_metadata_none, &ctx)) {
++         NIR_PASS(_, nir, nir_lower_vars_to_ssa);
++         NIR_PASS(_, nir, nir_lower_is_helper_invocation);
++      }
++      info->unsupported_atomic64 = ctx.unsupported;
++   }
++
+    ir3_nir_lower_io(nir);
+ 
+    if (key->emulate_alpha_to_coverage)
+@@ -3692,6 +3806,9 @@ tu_shader_create(struct tu_device *dev,
+                  struct tu_pipeline_layout *layout,
+                  bool executable_info)
+ {
++   if (info->unsupported_atomic64)
++      return VK_ERROR_FEATURE_NOT_PRESENT;
++
+    struct tu_shader *shader = tu_shader_init(dev, key_data, key_size);
+ 
+    if (!shader)
+@@ -4131,6 +4248,7 @@ tu_shader_key_subgroup_size(struct tu_shader_key *key,
+       }
+    }
+ 
++   key->umax64_lock_iova = dev->umax64_lock_iova;
+    key->api_wavesize = api_wavesize;
+    key->real_wavesize = real_wavesize;
+ }
+diff --git a/src/freedreno/vulkan/tu_shader.h b/src/freedreno/vulkan/tu_shader.h
+index e729d44..dc78f71 100644
+--- a/src/freedreno/vulkan/tu_shader.h
++++ b/src/freedreno/vulkan/tu_shader.h
+@@ -127,6 +127,7 @@ struct tu_shader
+ };
+ 
+ struct tu_shader_key {
++   uint64_t umax64_lock_iova;
+    unsigned multiview_mask;
+    uint16_t read_only_input_attachments;
+    uint8_t max_fdm_layers;
+@@ -153,6 +154,7 @@ struct tu_shader_key {
+  * lowering.
+  */
+ struct tu_shader_info {
++   bool unsupported_atomic64;
+    bool per_layer_viewport;
+ };
+ 
+-- 
+2.56.1.windows.2
+
