@@ -65,9 +65,6 @@ apply_common_patches() {
         python3 -B "$REPO_ROOT/patches/$script"
     done
 
-    # Disabled: Mesa main already narrows the D32S8 EARLY_Z_LATE_Z workaround
-    # to draws with stencil test (MR 46926). Kept in the repo for reference.
-    # apply_patch a6xx/0001-tu-a6xx-disable-d32s8-lrz-fast-clear.patch
     apply_patch a6xx/0002-kgsl-context-recovery.patch
     apply_patch common/tu-vauzi-mutable-ubwc.patch
 
@@ -76,6 +73,9 @@ apply_common_patches() {
 }
 
 apply_a7xx_patches() {
+    # Mesa main still forces LATE_Z for D32S8 + discard on A6xx (costs perf).
+    # This drops that workaround and disables LRZ fast clear for D32S8 instead.
+    apply_patch a6xx/0001-tu-a6xx-disable-d32s8-lrz-fast-clear.patch
     python3 -B "$REPO_ROOT/patches/a7xx/apply_a7xx_gen1_quirks.py"
     # OneUI only: enables the TP UBWC flag hint on every Android FD740.
     if [ "${1:-}" = "oneui" ]; then
