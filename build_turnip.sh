@@ -97,6 +97,8 @@ apply_a8xx_patches() {
             apply_patch "a8xx/mesh-and-compute/$(basename "$patch_file")"
         done
         apply_patch a8xx/0002-scope-pipeline-and-mesh-to-a8xx.patch
+        python3 -B "$REPO_ROOT/patches/a8xx/a8xx_sp_hysteresis.py"
+        python3 -B "$REPO_ROOT/patches/a8xx/a8xx_autotune_bandwidth.py"
     fi
 
     python3 -B "$REPO_ROOT/patches/a8xx/restore_gen8_profiles.py"
