@@ -131,7 +131,6 @@ apply_variant_patches() {
             ;;
         unified)
             apply_extra_common_patches
-            apply_patch a6xx/0001-tu-a6xx-disable-d32s8-lrz-fast-clear.patch
             python3 -B "$REPO_ROOT/patches/a7xx/apply_a7xx_gen1_quirks.py"
             apply_a8xx_patches patched
             ;;
