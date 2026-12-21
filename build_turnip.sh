@@ -97,13 +97,12 @@ apply_a8xx_patches() {
             apply_patch "a8xx/mesh-and-compute/$(basename "$patch_file")"
         done
         apply_patch a8xx/0002-scope-pipeline-and-mesh-to-a8xx.patch
-        python3 -B "$REPO_ROOT/patches/a8xx/a8xx_sp_hysteresis.py"
-        python3 -B "$REPO_ROOT/patches/a8xx/a8xx_autotune_bandwidth.py"
     fi
 
     python3 -B "$REPO_ROOT/patches/a8xx/restore_gen8_profiles.py"
     for script in a8xx/apply_a8xx_cat4_rpt.py a8xx/a8xx_resolve_cr_cntl.py \
-                  a8xx/a8xx_lrz_color_mask.py; do
+                  a8xx/a8xx_sp_hysteresis.py a8xx/a8xx_lrz_color_mask.py \
+                  a8xx/a8xx_autotune_bandwidth.py; do
         python3 -B "$REPO_ROOT/patches/$script"
     done
 
