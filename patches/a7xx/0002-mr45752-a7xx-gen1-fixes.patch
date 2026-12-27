@@ -108,8 +108,9 @@ diff --git a/src/freedreno/common/freedreno_dev_info.py b/src/freedreno/common/f
 index 3896dbe090..6e1dc0ede6 100644
 --- a/src/freedreno/common/freedreno_dev_info.py
 +++ b/src/freedreno/common/freedreno_dev_info.py
-@@ -44,6 +44,7 @@ class CCUColorCacheFraction(Enum):
+@@ -44,7 +44,8 @@ class CCUColorCacheFraction(Enum):
  quirk_names = {
+     "QCTDD04741152": "prede_jp_sync",
      "QCTDD05884411": "stencil_toggle",
      "QCTDD06363318": "movs_half",
 +    "QCTDD07073560": "no_ep_branch",
