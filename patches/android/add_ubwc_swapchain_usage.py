@@ -113,12 +113,20 @@ NEW_AHB = """   ahb_usage_props =
        * CPU-mappable compressed buffer. That guard also covers an explicit
        * VK_IMAGE_COMPRESSION_DISABLED_EXT, which vk_image_info_to_ahb_usage()
        * expresses by adding CPU_WRITE_RARELY.
+       *
+       * Also skip BGRA_8888 (HAL format 5) and probe gralloc before returning
+       * the vendor UBWC bit so older A6xx/A7xx grallocs fall back cleanly.
        */
       uint64_t wn_ahb_usage = ahb_usage;
 
-      if (!(wn_ahb_usage & (AHARDWAREBUFFER_USAGE_CPU_READ_MASK |
-                            AHARDWAREBUFFER_USAGE_CPU_WRITE_MASK)))
-         wn_ahb_usage |= pdevice->ahb_vendor_usage_compressed;
+      if (pdevice->ahb_vendor_usage_compressed &&
+          ahb_format != 5 &&
+          !(wn_ahb_usage & (AHARDWAREBUFFER_USAGE_CPU_READ_MASK |
+                            AHARDWAREBUFFER_USAGE_CPU_WRITE_MASK))) {
+         uint64_t candidate = wn_ahb_usage | pdevice->ahb_vendor_usage_compressed;
+         if (vk_ahb_probe_format(ahb_format, candidate))
+            wn_ahb_usage = candidate;
+      }
 
       ahb_usage_props->androidHardwareBufferUsage = wn_ahb_usage;
    }"""
@@ -141,10 +149,10 @@ ANCHOR_TU = """   device->vk.supported_sync_types = device->sync_types;"""
 NEW_TU = """   device->vk.supported_sync_types = device->sync_types;
 
    /* Qualcomm gralloc reads this from AIDL BufferUsage's VENDOR_MASK (bits
-    * 28-31) as "allocate UBWC-compressed". Confirmed on a840: every buffer
-    * carrying it is reported compressed and is sized with a metadata plane.
+    * 28-31) as "allocate UBWC-compressed". Enabled for A6xx/A7xx/A8xx unless
+    * TU_DEBUG=noubwc is set, and probed per-format in vk_android.c.
     */
-   if (device->info->chip == A8XX)
+   if (device->info->chip >= A6XX && !TU_DEBUG(NOUBWC))
       device->vk.ahb_vendor_usage_compressed = 0x10000000ull;"""
 
 # Our own marker, so "the field exists" can be told apart from "the field exists
