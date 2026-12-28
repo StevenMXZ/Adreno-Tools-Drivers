@@ -9,7 +9,7 @@ Build Mesa Turnip untuk Adreno 6xx / 7xx, khususnya patch Android 10 (A10).
 
 ## Download
 
-Ambil build terbaru di tab **Actions** (artifact) atau **Releases**.
+https://github.com/NELL512/NELL512-Turnip/releases/tag/v26.3.1-Stable-NELL512-A10
 Build date: lihat nama file / deskripsi driver.
 
 ## Catatan
