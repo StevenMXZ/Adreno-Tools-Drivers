@@ -75,8 +75,11 @@ apply_extra_common_patches() {
 }
 
 apply_a7xx_patches() {
+    apply_patch a6xx/0001-tu-a6xx-disable-d32s8-lrz-fast-clear.patch
+    apply_patch a6xx/0002-kgsl-context-recovery.patch
     apply_patch a7xx/0002-mr45752-a7xx-gen1-fixes.patch
     apply_patch a7xx/0003-re-engine-a6xx-a7xx-gen1.patch
+    python3 -B "$REPO_ROOT/patches/a8xx/a8xx_autotune_bandwidth.py"
     # OneUI only: enables the TP UBWC flag hint on every Android FD740.
     if [ "${1:-}" = "oneui" ]; then
         apply_patch a7xx/0001-oneui-ubwc-hint.patch
@@ -130,6 +133,7 @@ apply_variant_patches() {
             ;;
         unified)
             apply_extra_common_patches
+            apply_patch a6xx/0001-tu-a6xx-disable-d32s8-lrz-fast-clear.patch
             python3 -B "$REPO_ROOT/patches/a7xx/apply_a7xx_gen1_quirks.py"
             apply_a8xx_patches patched
             ;;
